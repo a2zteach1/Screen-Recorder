@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Screen Recorder with Shortcuts</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<style>
+body {margin:0;font-family: Arial,sans-serif;background: linear-gradient(135deg,#1d2671,#c33764);color:white;}
+.page {display:none;padding:15px;}
+.page.active {display:block;}
+button {width:100%;padding:14px;margin:6px 0;border:none;border-radius:12px;font-size:16px;font-weight:bold;}
+.start {background:#00e676;color:#000;}
+.stop {background:#ff1744;color:white;}
+.secondary {background:#222;color:white;}
+.hidden {display:none;}
+video {width:100%;max-height:300px;border-radius:12px;margin-top:10px;} /* small by default */
+.file {background:rgba(0,0,0,0.3);padding:10px;border-radius:10px;margin-top:8px;}
+.timer {text-align:center;font-size:18px;margin:8px 0;}
+
+/* Hide download button & PiP but keep playback speed */
+video::-webkit-media-controls-download-button {display:none!important;}
+video::-webkit-media-controls-pip-button {display:none!important;}
+video::-webkit-media-controls-enclosure {overflow:hidden;}
+</style>
+</head>
+<body>
+
+<!-- MAIN PAGE -->
+<div id="main" class="page active">
+  <h2>🎥 Screen Recorder</h2>
+  <button id="micBtn" class="secondary">Mic: ON</button>
+  <div class="timer" id="timer">00:00</div>
+  <button id="startBtn" class="start">Start Recording</button>
+  <button id="pauseBtn" class="secondary hidden">Pause</button>
+  <button id="resumeBtn" class="secondary hidden">Resume</button>
+  <button id="stopBtn" class="stop hidden">Stop</button>
+  <button id="filesBtn" class="secondary">📁 Recordings</button>
+  <button id="shortcutBtn" class="secondary">⚡ Set Shortcut Button</button>
+</div>
+
+<!-- RECORDINGS LIST -->
+<div id="filesPage" class="page">
+  <h2>📁 Recordings</h2>
+  <button onclick="goMain()" class="secondary">⬅ Back</button>
+  <div id="files"></div>
+</div>
+
+<!-- PLAYER PAGE -->
+<div id="playerPage" class="page">
+  <h2>▶ Player</h2>
+  <button onclick="goFiles()" class="secondary">⬅ Back</button>
+  <video id="player" controls oncontextmenu="return false" disablePictureInPicture controlsList="nodownload"></video>
+</div>
+
+<!-- SHORTCUT PAGE -->
+<div id="shortcutPage" class="page">
+  <h2>⚡ Set Shortcut Buttons</h2>
+  <button onclick="goMain()" class="secondary">⬅ Back</button>
+  
+  <div>
+    <button id="setStartBtn" class="secondary">Set Start Key (<span id="startKey">Not set</span>)</button>
+    <button id="setStopBtn" class="secondary">Set Stop Key (<span id="stopKey">Not set</span>)</button>
+    <button id="setPauseBtn" class="secondary">Set Pause/Resume Key (<span id="pauseKey">Not set</span>)</button>
+  </div>
+  <button id="saveShortcutsBtn" class="start">Save Shortcuts</button>
+</div>
+
+<script>
+let recorder, chunks=[], micTrack=null;
+let db;
+let startTime=0, elapsed=0, timerInt=null;
+
+// IndexedDB
+const req = indexedDB.open("recDB", 1);
+req.onupgradeneeded = e => { db=e.target.result; db.createObjectStore("vid",{keyPath:"id"}); };
+req.onsuccess = e => db=e.target.result;
+
+// UI
+const micBtn=document.getElementById("micBtn");
+const startBtn=document.getElementById("startBtn");
+const stopBtn=document.getElementById("stopBtn");
+const pauseBtn=document.getElementById("pauseBtn");
+const resumeBtn=document.getElementById("resumeBtn");
+const timer=document.getElementById("timer");
+
+// MIC toggle
+micBtn.onclick = () => { if(!micTrack) return; micTrack.enabled=!micTrack.enabled; micBtn.textContent = micTrack.enabled?"Mic: ON":"Mic: OFF"; };
+
+// TIMER
+function startTimer(timerElement){startTime=Date.now(); timerInt=setInterval(()=>{const total=elapsed+(Date.now()-startTime); const s=Math.floor(total/1000); timerElement.textContent=String(Math.floor(s/60)).padStart(2,'0')+":"+String(s%60).padStart(2,'0');},1000);}
+function pauseTimer(){elapsed+=Date.now()-startTime; clearInterval(timerInt);}
+function resetTimer(timerElement){clearInterval(timerInt); startTime=0; elapsed=0; timerElement.textContent="00:00";}
+
+// RECORD
+async function startRecording(timerElement){
+  const screen = await navigator.mediaDevices.getDisplayMedia({video:true,audio:true});
+  const mic = await navigator.mediaDevices.getUserMedia({audio:true});
+  micTrack = mic.getAudioTracks()[0];
+  const stream = new MediaStream([...screen.getVideoTracks(), ...screen.getAudioTracks(), micTrack]);
+  recorder = new MediaRecorder(stream);
+  recorder.start();
+  recorder.ondataavailable = e => chunks.push(e.data);
+  recorder.onstop = ()=>{ const blob=new Blob(chunks,{type:"video/webm"}); chunks=[]; save(blob); resetTimer(timerElement); };
+  startTimer(timerElement);
+}
+
+// MAIN PAGE BUTTONS
+startBtn.onclick = ()=>{ startRecording(timer); startBtn.classList.add("hidden"); pauseBtn.classList.remove("hidden"); stopBtn.classList.remove("hidden"); };
+pauseBtn.onclick = ()=>{ recorder.pause(); pauseTimer(); pauseBtn.classList.add("hidden"); resumeBtn.classList.remove("hidden"); };
+resumeBtn.onclick = ()=>{ recorder.resume(); startTimer(timer); resumeBtn.classList.add("hidden"); pauseBtn.classList.remove("hidden"); };
+stopBtn.onclick = ()=>{ recorder.stop(); startBtn.classList.remove("hidden"); pauseBtn.classList.add("hidden"); resumeBtn.classList.add("hidden"); stopBtn.classList.add("hidden"); };
+
+// RECORDINGS
+const filesBtn=document.getElementById("filesBtn");
+filesBtn.onclick=()=>{ loadFiles(); show("filesPage"); };
+function save(blob){ db.transaction("vid","readwrite").objectStore("vid").add({id:Date.now(),name:"Recording "+new Date().toLocaleString(),blob}); }
+function loadFiles(){ const div=document.getElementById("files"); div.innerHTML=""; db.transaction("vid").objectStore("vid").openCursor().onsuccess=e=>{ const c=e.target.result; if(!c) return; const url=URL.createObjectURL(c.value.blob); div.innerHTML+=`<div class="file"><b>${c.value.name}</b><button onclick="openVid('${url}')">▶ Open</button><button onclick="download('${url}')">⬇ Download</button><button onclick="del(${c.key})">🗑 Delete</button></div>`; c.continue(); }; }
+function openVid(url){ const p=document.getElementById("player"); p.src=url; p.style.maxHeight="300px"; show("playerPage"); }
+function download(url){ const a=document.createElement("a"); a.href=url; a.download="recording.webm"; a.click(); }
+function del(id){ db.transaction("vid","readwrite").objectStore("vid").delete(id); loadFiles(); }
+
+// NAVIGATION
+function show(pageId){ document.querySelectorAll(".page").forEach(x=>x.classList.remove("active")); document.getElementById(pageId).classList.add("active"); }
+function goMain(){ show("main"); }
+function goFiles(){ show("filesPage"); }
+
+// SHORTCUT PAGE
+const shortcutBtn=document.getElementById("shortcutBtn");
+shortcutBtn.onclick=()=>{ show("shortcutPage"); };
+
+// Shortcut UI elements
+const setStartBtn=document.getElementById("setStartBtn");
+const setStopBtn=document.getElementById("setStopBtn");
+const setPauseBtn=document.getElementById("setPauseBtn");
+const saveShortcutsBtn=document.getElementById("saveShortcutsBtn");
+const startKeySpan=document.getElementById("startKey");
+const stopKeySpan=document.getElementById("stopKey");
+const pauseKeySpan=document.getElementById("pauseKey");
+
+let shortcuts={start:null,stop:null,pauseResume:null};
+let listeningForKey=null;
+
+// Load saved shortcuts
+if(localStorage.getItem("shortcuts")) shortcuts=JSON.parse(localStorage.getItem("shortcuts"));
+function updateShortcutUI(){ startKeySpan.textContent=shortcuts.start||"Not set"; stopKeySpan.textContent=shortcuts.stop||"Not set"; pauseKeySpan.textContent=shortcuts.pauseResume||"Not set"; }
+updateShortcutUI();
+
+// Set key buttons
+setStartBtn.onclick=()=>{ listeningForKey="start"; alert("Press a key to assign Start Recording"); };
+setStopBtn.onclick=()=>{ listeningForKey="stop"; alert("Press a key to assign Stop Recording"); };
+setPauseBtn.onclick=()=>{ listeningForKey="pauseResume"; alert("Press a key to assign Pause/Resume"); };
+saveShortcutsBtn.onclick=()=>{ localStorage.setItem("shortcuts",JSON.stringify(shortcuts)); alert("Shortcuts saved!"); updateShortcutUI(); };
+
+// Listen for key press
+document.addEventListener("keydown", e=>{
+  if(listeningForKey){ shortcuts[listeningForKey]=e.key; listeningForKey=null; updateShortcutUI(); return; }
+  if(e.key===shortcuts.start) startBtn.click();
+  if(e.key===shortcuts.stop) stopBtn.click();
+  if(e.key===shortcuts.pauseResume) { if(pauseBtn.classList.contains("hidden")) resumeBtn.click(); else pauseBtn.click(); }
+});
+</script>
+</body>
+</html>
